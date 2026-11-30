@@ -223,3 +223,37 @@ for (const missing of ['beginAssetScan','snapshotToken','endAssetScan']) {
     assert.equal(result.safeToShip,false);
   });
 }
+
+
+// The checked web assets cannot establish what code actually drives PhotoKit
+// if Capacitor is configured to load another server or allow external pages.
+for (const configPath of ['capacitor.config.json','ios/App/App/capacitor.config.json']) {
+  test('blocks remote or ambiguous server URL in '+configPath, t=>{
+    const {dir,write}=setup(t);
+    for (const url of ['https://example.invalid','http://localhost:5173','',null]) {
+      write(configPath,{appId:expected,webDir:'www',server:{url}});
+      const result=inspectFlootExport(dir);
+      assert.equal(result.status,'BLOCKED');
+      assert.match(result.problems.join(' '),/server\.url/);
+      assert.equal(result.safeToShip,false);
+    }
+  });
+  test('blocks external navigation and malformed server settings in '+configPath, t=>{
+    const {dir,write}=setup(t);
+    for (const server of [{allowNavigation:['*']},{allowNavigation:['example.invalid']},{allowNavigation:'example.invalid'},{allowNavigation:null},{cleartext:true},null,[]]) {
+      write(configPath,{appId:expected,webDir:'www',server});
+      const result=inspectFlootExport(dir);
+      assert.equal(result.status,'BLOCKED');
+      assert.match(result.problems.join(' '),/allowNavigation|cleartext|server configuration/);
+    }
+  });
+}
+test('allows a strictly local Capacitor server configuration only for manual review',t=>{
+  const {dir,write}=setup(t);
+  const config={appId:expected,webDir:'www',server:{hostname:'localhost',iosScheme:'capacitor',cleartext:false,allowNavigation:[]}};
+  write('capacitor.config.json',config);
+  write('ios/App/App/capacitor.config.json',config);
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'REVIEW_REQUIRED');
+  assert.equal(result.safeToShip,false);
+});

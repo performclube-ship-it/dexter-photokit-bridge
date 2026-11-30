@@ -23,7 +23,7 @@ function setup(t, {nativeId = expected, web = true} = {}) {
   write('ios/App/App/Info.plist','<plist><dict><key>NSPhotoLibraryUsageDescription</key><string>Access photos</string></dict></plist>');
   write('ios/App/App/public/index.html','<!doctype html><html><body><script src="bundle.js"></script></body></html>');
   write('ios/App/App/public/bundle.js', web ?
-    'const name="DexterPhotoKit";const fn="getAssetsPage";throw Error("Selecionaste mais de 10 fotografias");' :
+    'const name="DexterPhotoKit";const fn="getAssetsPage";const lifecycle=["beginAssetScan","snapshotToken","endAssetScan"];throw Error("Selecionaste mais de 10 fotografias");' :
     'console.log("outdated build")');
   return {dir,write};
 }
@@ -52,7 +52,7 @@ test('refuses stale compiled web bundle even with correct native app id',t=>{
   const {dir}=setup(t,{web:false});
   const result=inspectFlootExport(dir);
   assert.equal(result.status,'BLOCKED');
-  assert.deepEqual(result.webMarkers,{plugin:false,pagination:false,selectionGuard:false});
+  assert.deepEqual(result.webMarkers,{plugin:false,pagination:false,selectionGuard:false,beginAssetScan:false,snapshotToken:false,endAssetScan:false});
 });
 test('refuses incomplete or unrecognized original project archive',t=>{
   const {dir}=setup(t);
@@ -199,3 +199,27 @@ test('missing export yields a blocked verdict instead of throwing during secret 
   assert.equal(result.sensitiveFilesPresent,false);
   assert.equal(result.safeToShip,false);
 });
+
+
+test('blocks legacy token-less native pagination even when prior UI markers pass', t => {
+  const {dir,write}=setup(t);
+  write('ios/App/App/public/bundle.js', 'DexterPhotoKit getAssetsPage Selecionaste fotografias');
+  const result=inspectFlootExport(dir);
+  assert.equal(result.webMarkers.plugin,true);
+  assert.equal(result.webMarkers.pagination,true);
+  assert.equal(result.webMarkers.selectionGuard,true);
+  assert.equal(result.status,'BLOCKED');
+  assert.match(result.problems.join(' '),/snapshot lifecycle/);
+});
+
+for (const missing of ['beginAssetScan','snapshotToken','endAssetScan']) {
+  test('blocks incomplete native snapshot lifecycle: '+missing, t => {
+    const {dir,write}=setup(t);
+    const markers=['beginAssetScan','snapshotToken','endAssetScan'].filter(x=>x!==missing);
+    write('ios/App/App/public/bundle.js', 'DexterPhotoKit getAssetsPage Selecionaste fotografias '+markers.join(' '));
+    const result=inspectFlootExport(dir);
+    assert.equal(result.webMarkers[missing],false);
+    assert.equal(result.status,'BLOCKED');
+    assert.equal(result.safeToShip,false);
+  });
+}

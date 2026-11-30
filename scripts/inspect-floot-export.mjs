@@ -119,6 +119,28 @@ export function inspectFlootExport(root) {
   if (rootConfig && !rootConfig.webDir)
     warnings.push('Root capacitor.config.json has no webDir; inspect build layout manually');
 
+  // A remote Capacitor server or external navigation can expose the native
+  // bridge to code outside the inspected embedded bundle. Refuse such exports
+  // before enabling PhotoKit. No network requests are made by this inspector.
+  for (const [label, config] of [['root', rootConfig], ['native', nativeConfig]]) {
+    if (!config || !Object.hasOwn(config, 'server')) continue;
+    const server = config.server;
+    if (!server || typeof server !== 'object' || Array.isArray(server)) {
+      problems.push('Invalid Capacitor server configuration in ' + label + ' config');
+      continue;
+    }
+    if (Object.hasOwn(server, 'url')) {
+      problems.push('External or ambiguous Capacitor server.url in ' + label + ' config; embedded bundle cannot be trusted');
+    }
+    if (Object.hasOwn(server, 'allowNavigation') &&
+        (!Array.isArray(server.allowNavigation) || server.allowNavigation.length !== 0)) {
+      problems.push('External or ambiguous Capacitor allowNavigation in ' + label + ' config; native bridge must remain local');
+    }
+    if (Object.hasOwn(server, 'cleartext') && server.cleartext !== false) {
+      problems.push('Unsafe or ambiguous Capacitor cleartext in ' + label + ' config');
+    }
+  }
+
   // Capacitor's JSON IDs are not authoritative for what iOS signs: the Xcode
   // build settings can still target a DIFFERENT installed application.
   let xcodeBundleIds = [];

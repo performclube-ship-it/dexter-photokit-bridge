@@ -93,8 +93,19 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
         }
     }
 
+    // Once loss of full access is observed, no previously issued scan token
+    // may become usable again when permission is restored. Also invalidate
+    // beginAssetScan fetches already in flight against the old revision.
+    private func invalidateScansForPermissionLoss() {
+        scanStateQueue.sync {
+            libraryRevision &+= 1
+            activeScan = nil
+        }
+    }
+
     private func hasFullAccess(_ call: CAPPluginCall) -> Bool {
         guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
+            invalidateScansForPermissionLoss()
             call.reject("O DEXTER precisa de acesso completo às Fotografias. O acesso limitado não permite organizar toda a biblioteca.", "PHOTOS_FULL_ACCESS_REQUIRED")
             return false
         }
@@ -107,6 +118,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
     /// authorization lease: native PhotoKit still controls actual access.
     private func permissionRevoked(_ call: CAPPluginCall) -> Bool {
         guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
+            invalidateScansForPermissionLoss()
             call.reject("O acesso às Fotografias mudou durante a operação. Confirma as permissões e reinicia.", "PHOTOS_PERMISSION_CHANGED")
             return true
         }
@@ -184,11 +196,14 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
     }
 
     @objc func authorizationStatus(_ call: CAPPluginCall) {
-        call.resolve(["status": statusName(PHPhotoLibrary.authorizationStatus(for: .readWrite))])
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if current != .authorized { invalidateScansForPermissionLoss() }
+        call.resolve(["status": statusName(current)])
     }
 
     @objc func requestAuthorization(_ call: CAPPluginCall) {
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if current != .authorized { invalidateScansForPermissionLoss() }
         if current != .notDetermined {
             call.resolve(["status": statusName(current)])
             return
@@ -198,6 +213,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                 call.reject("A sessão PhotoKit terminou.", "PLUGIN_RELEASED")
                 return
             }
+            if status != .authorized { self.invalidateScansForPermissionLoss() }
             call.resolve(["status": self.statusName(status)])
         }
     }
@@ -221,13 +237,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                 call.reject("A biblioteca mudou ao iniciar a leitura. Repete o início da análise.", "LIBRARY_CHANGED")
                 return
             }
-            if self.permissionRevoked(call) {
-                // The scan token must not remain usable after a permission loss.
-                self.scanStateQueue.sync {
-                    if self.activeScan?.token == token { self.activeScan = nil }
-                }
-                return
-            }
+            guard !self.permissionRevoked(call) else { return }
             call.resolve(["snapshotToken": token, "total": fetched.count])
         }
     }

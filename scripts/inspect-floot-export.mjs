@@ -156,7 +156,8 @@ export function inspectFlootExport(root) {
   }
 
   let webFileCount = 0, webSha256 = null;
-  const webMarkers = { plugin: false, pagination: false, selectionGuard: false };
+  const webMarkers = { plugin: false, pagination: false, selectionGuard: false,
+    beginAssetScan: false, snapshotToken: false, endAssetScan: false };
   try {
     const files = collectWebFiles(exportRoot);
     webFileCount = files.length;
@@ -169,12 +170,18 @@ export function inspectFlootExport(root) {
       const text = content.toString('utf8');
       if (text.includes('DexterPhotoKit')) webMarkers.plugin = true;
       if (text.includes('getAssetsPage')) webMarkers.pagination = true;
+      // Legacy token-less pagination is not safe for full-library import.
+      for (const marker of ['beginAssetScan', 'snapshotToken', 'endAssetScan']) {
+        if (text.includes(marker)) webMarkers[marker] = true;
+      }
       if (text.includes('Selecionaste') && text.includes('fotografias'))
         webMarkers.selectionGuard = true;
     }
     webSha256 = fingerprint.digest('hex');
     if (!webMarkers.plugin || !webMarkers.pagination || !webMarkers.selectionGuard)
       problems.push('Stale or unverified embedded web bundle: native bridge/selection guards absent');
+    if (!webMarkers.beginAssetScan || !webMarkers.snapshotToken || !webMarkers.endAssetScan)
+      problems.push('Stale or unverified embedded web bundle: native snapshot lifecycle markers absent');
   } catch (error) {
     problems.push('Cannot inspect packaged web payload: ' + (error instanceof Error ? error.message : 'unknown'));
   }

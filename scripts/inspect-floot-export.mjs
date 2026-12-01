@@ -235,31 +235,58 @@ export function inspectFlootExport(root) {
   }
 
   let sensitiveFilesPresent = false;
-  // A file export may legitimately contain signing material: never send it
-  // to the public plugin repository or log its contents.
-  // Apply the same no-symlink rule to this probe as to required files.
-  // A blocked export must not cause even a directory listing outside it.
-  for (const relative of ['', 'ios', 'ios/App']) {
+  // Inspect names only, throughout the extracted export, not just its three
+  // top-level directories. Never follow symlinks or read signing material.
+  // Bound traversal and fail closed if coverage cannot be established.
+  const maxSecretProbeEntries = 50000;
+  const maxSecretProbeDepth = 32;
+  let secretProbeEntries = 0;
+  let secretProbeIncomplete = false;
+  const pendingDirs = [{relative: '', depth: 0}];
+  const markIncomplete = relative => {
+    secretProbeIncomplete = true;
+    // Do not disclose arbitrary nested paths in the report.
+    const label = ['', 'ios', 'ios/App'].includes(relative)
+      ? (relative || 'export root') : 'nested export directory';
+    const message = 'Cannot safely inspect potential signing files in: ' + label;
+    if (!problems.includes(message)) problems.push(message);
+  };
+  while (pendingDirs.length && secretProbeEntries < maxSecretProbeEntries) {
+    const {relative, depth} = pendingDirs.pop();
+    let handle;
     try {
       let dir;
-      if (relative === '') {
+      if (!relative) {
         const stat = fs.lstatSync(exportRoot);
-        assert.ok(stat.isDirectory() && !stat.isSymbolicLink(),
-          'Export root must be a real directory');
+        assert.ok(stat.isDirectory() && !stat.isSymbolicLink());
         dir = exportRoot;
       } else {
         dir = safePath(exportRoot, relative, 'directory');
       }
-      for (const item of fs.readdirSync(dir)) {
-        const name = relative ? relative + '/' + item : item;
+      handle = fs.opendirSync(dir);
+      for (let item; (item = handle.readSync()) !== null;) {
+        if (++secretProbeEntries > maxSecretProbeEntries) {
+          markIncomplete(relative);
+          break;
+        }
+        const name = relative ? relative + '/' + item.name : item.name;
         if (SENSITIVE_NAME.test(name)) sensitiveFilesPresent = true;
+        if (item.isSymbolicLink()) {
+          markIncomplete(name);
+        } else if (item.isDirectory()) {
+          if (depth >= maxSecretProbeDepth) markIncomplete(name);
+          else pendingDirs.push({relative: name, depth: depth + 1});
+        } else if (!item.isFile()) {
+          markIncomplete(name);
+        }
       }
     } catch {
-      // Missing, unreadable or substituted directories are not safe to
-      // inspect. Do not follow them or include filesystem error details.
-      problems.push('Cannot safely inspect potential signing files in: ' + (relative || 'export root'));
+      markIncomplete(relative);
+    } finally {
+      if (handle) handle.closeSync();
     }
   }
+  if (pendingDirs.length) markIncomplete('');
   if (sensitiveFilesPresent)
     warnings.push('Potential signing/secret files detected: keep whole export private; do not publish it in GitHub');
 
@@ -267,7 +294,7 @@ export function inspectFlootExport(root) {
     schemaVersion: 1, inspector: 'read-only-floot-export', expectedAppId: EXPECTED_APP_ID,
     rootAppId: rootId, nativeAppId: nativeId, xcodeBundleIds, packageName, iosPlatform: platform,
     hasPhotoPermission, webFileCount, webSha256, webMarkers,
-    criticalDigests, sensitiveFilesPresent,
+    criticalDigests, sensitiveFilesPresent, secretProbeIncomplete,
     status: problems.length ? 'BLOCKED' : 'REVIEW_REQUIRED',
     problems, warnings,
     signed: false, deviceTested: false, safeToShip: false

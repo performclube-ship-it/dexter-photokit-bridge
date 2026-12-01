@@ -257,3 +257,43 @@ test('allows a strictly local Capacitor server configuration only for manual rev
   assert.equal(result.status,'REVIEW_REQUIRED');
   assert.equal(result.safeToShip,false);
 });
+
+test('blocks mismatched local storage hostname or iOS scheme despite identical app IDs',t=>{
+  const {dir,write}=setup(t);
+  for (const server of [{hostname:'dexter.local'},{iosScheme:'dexter'}]) {
+    write('ios/App/App/capacitor.config.json',{appId:expected,server});
+    const result=inspectFlootExport(dir);
+    assert.equal(result.status,'BLOCKED');
+    assert.match(result.problems.join(' '),/storage origin mismatch/);
+    assert.equal(result.safeToShip,false);
+  }
+});
+test('treats omitted and explicit Capacitor origin defaults as equivalent',t=>{
+  const {dir,write}=setup(t);
+  write('ios/App/App/capacitor.config.json',{appId:expected,server:{hostname:'localhost',iosScheme:'capacitor'}});
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'REVIEW_REQUIRED');
+  assert.equal(result.safeToShip,false);
+});
+test('blocks malformed or unsupported iOS storage origins in either config',t=>{
+  const {dir,write}=setup(t);
+  for (const configPath of ['capacitor.config.json','ios/App/App/capacitor.config.json']) {
+    for (const server of [{hostname:null},{hostname:''},{hostname:'other/path'},{iosScheme:null},{iosScheme:'https'},{iosScheme:'file'},{iosScheme:'CAPACITOR'}]) {
+      write(configPath,{appId:expected,server});
+      const result=inspectFlootExport(dir);
+      assert.equal(result.status,'BLOCKED');
+      assert.match(result.problems.join(' '),/Invalid or ambiguous local iOS storage origin/);
+    }
+    write(configPath,{appId:expected});
+  }
+});
+test('requires prior-build origin verification even when both custom origins agree',t=>{
+  const {dir,write}=setup(t);
+  for (const configPath of ['capacitor.config.json','ios/App/App/capacitor.config.json']) {
+    write(configPath,{appId:expected,server:{hostname:'dexter.local',iosScheme:'dexter'}});
+  }
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'REVIEW_REQUIRED');
+  assert.match(result.warnings.join(' '),/verify exact origin against previously installed build/);
+  assert.equal(result.safeToShip,false);
+});

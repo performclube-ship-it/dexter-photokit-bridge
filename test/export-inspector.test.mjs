@@ -369,3 +369,47 @@ test('blocks secret-named directories in packaged web payload without reading th
   assert.equal(observed.includes(secret),false);
   assert.equal(JSON.stringify(result).includes('.env.production'),false);
 });
+
+test('refuses a hardlinked web asset alias without reading its contents',t=>{
+  const {dir,write}=setup(t);
+  write('ios/App/private.p12','DO_NOT_READ_HARDLINKED_SIGNING_MATERIAL');
+  const alias=path.join(dir,'ios/App/App/public/innocent.js');
+  const original=path.join(dir,'ios/App/private.p12');
+  fs.linkSync(original,alias);
+  const read=fs.readFileSync;
+  const observed=[];
+  t.mock.method(fs,'readFileSync',function(name,...args){
+    observed.push(name);
+    return read.call(fs,name,...args);
+  });
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.webSha256,null);
+  assert.equal(result.webFileCount,0);
+  assert.equal(observed.includes(alias),false);
+  assert.equal(observed.includes(original),false);
+  assert.equal(result.sensitiveFilesPresent,true);
+  assert.match(result.problems.join(' '),/Hardlinked web assets/);
+});
+
+test('refuses hardlinked required files before reading or hashing them',t=>{
+  const {dir,write}=setup(t);
+  const required=path.join(dir,'ios/App/App/public/index.html');
+  write('ios/App/private.p8','DO_NOT_READ_REQUIRED_ALIAS');
+  const original=path.join(dir,'ios/App/private.p8');
+  fs.unlinkSync(required);
+  fs.linkSync(original,required);
+  const read=fs.readFileSync;
+  const observed=[];
+  t.mock.method(fs,'readFileSync',function(name,...args){
+    observed.push(name);
+    return read.call(fs,name,...args);
+  });
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.webSha256,null);
+  assert.equal(Object.hasOwn(result.criticalDigests,'ios/App/App/public/index.html'),false);
+  assert.equal(observed.includes(required),false);
+  assert.equal(observed.includes(original),false);
+  assert.match(result.problems.join(' '),/Hardlinked web assets/);
+});

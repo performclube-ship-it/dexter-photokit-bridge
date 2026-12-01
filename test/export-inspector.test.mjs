@@ -297,3 +297,36 @@ test('requires prior-build origin verification even when both custom origins agr
   assert.match(result.warnings.join(' '),/verify exact origin against previously installed build/);
   assert.equal(result.safeToShip,false);
 });
+
+test('detects deeply nested signing and environment files without reading or disclosing their names',t=>{
+  const {dir,write}=setup(t);
+  write('ios/App/App/signing/private-nested.p12','NESTED_SECRET_CONTENT');
+  write('config/private/.env.production','NESTED_ENV_CONTENT');
+  const result=inspectFlootExport(dir);
+  assert.equal(result.sensitiveFilesPresent,true);
+  assert.equal(result.secretProbeIncomplete,false);
+  assert.equal(result.status,'REVIEW_REQUIRED');
+  assert.equal(result.safeToShip,false);
+  for(const secret of ['private-nested.p12','NESTED_SECRET_CONTENT','NESTED_ENV_CONTENT','.env.production'])
+    assert.equal(JSON.stringify(result).includes(secret),false);
+});
+test('does not follow a nested directory symlink to foreign signing material',t=>{
+  const {dir}=setup(t);
+  const outside=fs.mkdtempSync(path.join(os.tmpdir(),'dexter-foreign-nested-'));
+  t.after(()=>fs.rmSync(outside,{force:true,recursive:true}));
+  fs.writeFileSync(path.join(outside,'foreign-secret.p12'),'foreign');
+  fs.symlinkSync(outside,path.join(dir,'ios/App/App/private-link'),'dir');
+  const result=inspectFlootExport(dir);
+  assert.equal(result.sensitiveFilesPresent,false);
+  assert.equal(result.secretProbeIncomplete,true);
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(JSON.stringify(result).includes('private-link'),false);
+});
+test('fails closed rather than silently skipping signing files beyond the traversal depth',t=>{
+  const {dir,write}=setup(t);
+  write('nested/'+Array(34).fill('sub').join('/')+'/private.p12','secret');
+  const result=inspectFlootExport(dir);
+  assert.equal(result.secretProbeIncomplete,true);
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.safeToShip,false);
+});

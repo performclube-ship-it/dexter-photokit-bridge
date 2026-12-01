@@ -141,6 +141,32 @@ export function inspectFlootExport(root) {
     }
   }
 
+  // Preserve the WebView storage origin: a changed scheme or hostname can
+  // make the user's existing IndexedDB/localStorage appear empty even when
+  // the native bundle identifier remains identical. Compare effective defaults
+  // without rewriting either configuration.
+  const localOrigins = [];
+  for (const [label, config] of [['root', rootConfig], ['native', nativeConfig]]) {
+    if (!config || typeof config !== 'object') continue;
+    const server = Object.hasOwn(config, 'server') ? config.server : {};
+    if (!server || typeof server !== 'object' || Array.isArray(server)) continue;
+    const host = Object.hasOwn(server, 'hostname') ? server.hostname : 'localhost';
+    const scheme = Object.hasOwn(server, 'iosScheme') ? server.iosScheme : 'capacitor';
+    if (typeof host !== 'string' || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host) ||
+        typeof scheme !== 'string' || !/^[a-z][a-z0-9+.-]*$/.test(scheme) ||
+        ['http', 'https', 'file', 'data', 'javascript', 'blob', 'about'].includes(scheme)) {
+      problems.push('Invalid or ambiguous local iOS storage origin in ' + label + ' config');
+      continue;
+    }
+    localOrigins.push(scheme + '://' + host);
+  }
+  if (localOrigins.length === 2) {
+    if (localOrigins[0] !== localOrigins[1])
+      problems.push('Capacitor local iOS storage origin mismatch; preserve the existing user inventory');
+    else if (localOrigins[0] !== 'capacitor://localhost')
+      warnings.push('Custom local iOS storage origin; verify exact origin against previously installed build before integration');
+  }
+
   // Capacitor's JSON IDs are not authoritative for what iOS signs: the Xcode
   // build settings can still target a DIFFERENT installed application.
   let xcodeBundleIds = [];

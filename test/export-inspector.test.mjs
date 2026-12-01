@@ -330,3 +330,42 @@ test('fails closed rather than silently skipping signing files beyond the traver
   assert.equal(result.status,'BLOCKED');
   assert.equal(result.safeToShip,false);
 });
+
+test('blocks signing material in the public web bundle before any payload content is read',t=>{
+  const {dir,write}=setup(t);
+  const relative='ios/App/App/public/assets/private-release.p12';
+  write(relative,'DO_NOT_READ_SIGNING_CONTENT');
+  const secret=path.join(dir,relative);
+  const read=fs.readFileSync;
+  const observed=[];
+  t.mock.method(fs,'readFileSync',function(name,...args){
+    observed.push(name);
+    return read.call(fs,name,...args);
+  });
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.sensitiveFilesPresent,true);
+  assert.equal(result.webSha256,null);
+  assert.equal(result.webFileCount,0);
+  assert.equal(observed.includes(secret),false);
+  assert.match(result.problems.join(' '),/Potential signing\/secret file in packaged web payload/);
+  assert.equal(JSON.stringify(result).includes('private-release.p12'),false);
+});
+test('blocks secret-named directories in packaged web payload without reading their children',t=>{
+  const {dir,write}=setup(t);
+  const relative='ios/App/App/public/assets/.env.production/config.js';
+  write(relative,'DO_NOT_READ_ENV_CONTENT');
+  const secret=path.join(dir,relative);
+  const read=fs.readFileSync;
+  const observed=[];
+  t.mock.method(fs,'readFileSync',function(name,...args){
+    observed.push(name);
+    return read.call(fs,name,...args);
+  });
+  const result=inspectFlootExport(dir);
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.sensitiveFilesPresent,true);
+  assert.equal(result.webSha256,null);
+  assert.equal(observed.includes(secret),false);
+  assert.equal(JSON.stringify(result).includes('.env.production'),false);
+});

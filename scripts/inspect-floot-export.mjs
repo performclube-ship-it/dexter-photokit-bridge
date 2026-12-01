@@ -73,6 +73,10 @@ function collectWebFiles(root, maxFiles = 2000, maxBytes = 40 * 1024 * 1024) {
   function walk(directory) {
     for (const entry of fs.readdirSync(directory, {withFileTypes:true})) {
       const absolute = path.join(directory, entry.name);
+      // The public payload is shipped to clients. Even hashing a known
+      // signing/secret file here contradicts the name-only secret probe.
+      // Reject before collecting or reading any payload file.
+      assert.ok(!SENSITIVE_NAME.test(entry.name), 'Potential signing/secret file in packaged web payload');
       assert.ok(!entry.isSymbolicLink(), 'Web asset symlinks are not accepted');
       if (entry.isDirectory()) walk(absolute);
       else if (entry.isFile()) {

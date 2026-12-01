@@ -57,8 +57,10 @@ function safePath(root, relative, type = 'file') {
     assert.ok(!stat.isSymbolicLink(), 'Symlink is not accepted in export: ' + relative);
     if (i < segments.length - 1 || type === 'directory')
       assert.ok(stat.isDirectory(), 'Expected a directory in export: ' + relative);
-    else
+    else {
       assert.ok(stat.isFile(), 'Expected a regular file in export: ' + relative);
+      assert.equal(stat.nlink, 1, 'Hardlinked required files are not accepted in export: ' + relative);
+    }
   }
   return target;
 }
@@ -82,8 +84,12 @@ function collectWebFiles(root, maxFiles = 2000, maxBytes = 40 * 1024 * 1024) {
       else if (entry.isFile()) {
         files.push(absolute);
         assert.ok(files.length <= maxFiles, 'Unexpectedly large web file count');
-        const size = fs.statSync(absolute).size;
-        bytes += size;
+        const stat = fs.lstatSync(absolute);
+        assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'Expected a regular web asset');
+        // A regular-looking alias may reference signing material or a file
+        // outside the export. Never fingerprint a multiply-linked inode.
+        assert.equal(stat.nlink, 1, 'Hardlinked web assets are not accepted');
+        bytes += stat.size;
         assert.ok(bytes <= maxBytes, 'Unexpectedly large packaged web payload');
       }
     }

@@ -440,6 +440,18 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
         }
     }
 
+    /// Reject stale image-derived results after an observed library change.
+    /// This is a conservative observer fence, not an atomic Photos lease.
+    private func pilotReadInvalidated(_ call: CAPPluginCall, revision: UInt64) -> Bool {
+        guard !permissionRevoked(call) else { return true }
+        let unchanged = scanStateQueue.sync { libraryRevision == revision }
+        guard unchanged else {
+            call.reject("A biblioteca mudou durante a leitura das fotografias. Repete a revisão.", "LIBRARY_CHANGED")
+            return true
+        }
+        return false
+    }
+
     private func acquirePilotPreview(_ call: CAPPluginCall) -> Bool {
         let acquired = pilotPreviewQueue.sync { () -> Bool in
             guard !pilotPreviewInFlight else { return false }
@@ -469,7 +481,10 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
         guard acquirePilotPreview(call) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             defer { self.releasePilotPreview() }
+            let revision = self.scanStateQueue.sync { self.libraryRevision }
+            guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             let fetched = self.fetchAssetsByID(ids)
+            guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             guard fetched.count == ids.count else {
                 call.reject("Uma ou mais fotografias já não existem.", "PREVIEW_ASSET_NOT_FOUND")
                 return
@@ -484,7 +499,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
             var previews: [[String: String]] = []
             previews.reserveCapacity(ids.count)
             for id in ids {
-                guard !self.permissionRevoked(call) else { return }
+                guard !self.pilotReadInvalidated(call, revision: revision) else { return }
                 guard let asset = fetched[id] else {
                     call.reject("Fotografia indisponível.", "PREVIEW_ASSET_NOT_FOUND")
                     return
@@ -497,6 +512,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                     image = result
                     requiresCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
                 }
+                guard !self.pilotReadInvalidated(call, revision: revision) else { return }
                 if let image = image,
                    let reduced = image.preparingThumbnail(of: target),
                    let jpeg = reduced.jpegData(compressionQuality: 0.65),
@@ -513,7 +529,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                     ])
                 }
             }
-            guard !self.permissionRevoked(call) else { return }
+            guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             call.resolve(["previews": previews])
         }
     }
@@ -534,7 +550,10 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
         guard acquirePilotPreview(call) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             defer { self.releasePilotPreview() }
+            let revision = self.scanStateQueue.sync { self.libraryRevision }
+            guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             let fetched = self.fetchAssetsByID(ids)
+            guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             guard fetched.count == ids.count else {
                 call.reject("Uma ou mais fotografias já não existem.", "CLASSIFY_ASSET_NOT_FOUND")
                 return
@@ -552,7 +571,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
             // Process one downscaled image at a time. Do not retain pixels in
             // the result or persist/transmit the inferred labels.
             for id in ids {
-                guard !self.permissionRevoked(call) else { return }
+                guard !self.pilotReadInvalidated(call, revision: revision) else { return }
                 guard let asset = fetched[id] else {
                     call.reject("Fotografia indisponível.", "CLASSIFY_ASSET_NOT_FOUND")
                     return
@@ -567,6 +586,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                     image = value
                     requiresCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
                 }
+                guard !self.pilotReadInvalidated(call, revision: revision) else { return }
                 guard let localImage = image,
                       let downscaled = localImage.preparingThumbnail(of: target),
                       let pixels = downscaled.cgImage else {
@@ -591,7 +611,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                     results.append(["id": id, "status": "unavailable", "labels": []])
                 }
             }
-            guard !self.permissionRevoked(call) else { return }
+            guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             call.resolve(["results": results])
         }
     }

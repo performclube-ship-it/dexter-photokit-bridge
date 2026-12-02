@@ -38,9 +38,13 @@ test('metadata paging and list operations block late delivery after lost permiss
 test('bounded photo previews and Vision check permission per item and before returning pixels or labels', () => {
   const preview = block('@objc func getPilotPreviews', '@objc func classifyPilotAssets');
   const classify = block('@objc func classifyPilotAssets', '@objc func addExistingAssets');
+  const fence = block('private func pilotReadInvalidated(', 'private func acquirePilotPreview');
+  assert.match(fence, /guard !permissionRevoked\(call\) else \{ return true \}/);
+  before(fence, 'guard !permissionRevoked(call)', 'return false');
   for (const [body, payload] of [[preview, 'previews'], [classify, 'results']]) {
-    assert.match(body, /for id in ids \{\s*guard !self\.permissionRevoked\(call\) else \{ return \}/);
-    before(body, 'guard !self.permissionRevoked(call) else { return }\n            call.resolve', 'call.resolve(["' + payload + '"');
+    assert.match(body, /for id in ids \{\s*guard !self\.pilotReadInvalidated\(call, revision: revision\) else \{ return \}/);
+    assert.match(body, /manager\.requestImage\([\s\S]*?\n\s*\}\n\s*guard !self\.pilotReadInvalidated\(call, revision: revision\) else \{ return \}/);
+    before(body, 'guard !self.pilotReadInvalidated(call, revision: revision) else { return }\n            call.resolve', 'call.resolve(["' + payload + '"');
     assert.match(body, /options\.isNetworkAccessAllowed = false/);
   }
 });

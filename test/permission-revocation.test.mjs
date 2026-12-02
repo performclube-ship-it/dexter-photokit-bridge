@@ -60,3 +60,25 @@ test('permission race hardening does not add any mutating or copying Photos API'
     assert.ok(!swift.includes(api), 'forbidden PhotoKit API: ' + api);
   }
 });
+
+test('queued album mutation checks full permission inside PhotoKit change blocks', () => {
+  for (const [body, mutation] of [
+    [block('@objc func createAlbum', '@objc func isAlbumWritable'), 'PHAssetCollectionChangeRequest.creationRequestForAssetCollection'],
+    [block('@objc func addExistingAssets', '@objc func verifyAlbumMembership'), 'request.addAssets(toAdd as NSArray)']
+  ]) {
+    const transaction = body.split('self.photoLibrary.performChanges({')[1]?.split('}, completionHandler:')[0] ?? '';
+    const fence = 'guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return }';
+    before(transaction, fence, mutation);
+    assert.ok(!transaction.includes('call.reject('), 'completion must own the response');
+  }
+});
+
+test('empty queued add transaction cannot claim an association submitted by another Photos client', () => {
+  const body = block('@objc func addExistingAssets', '@objc func verifyAlbumMembership');
+  const transaction = body.split('self.photoLibrary.performChanges({')[1]?.split('}, completionHandler:')[0] ?? '';
+  const completion = body.split('}, completionHandler:')[1] ?? '';
+  before(transaction, 'request.addAssets(toAdd as NSArray)', 'submitted.didSubmit = true');
+  before(completion, 'guard submitted.didSubmit else', 'let presentAfter =');
+  before(completion, '"ALBUM_ADD_NOT_SUBMITTED"', 'call.resolve(');
+  assert.match(completion, /defer \{ self\.releaseAlbumMutation\(\) \}/);
+});

@@ -403,6 +403,9 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
             guard !self.permissionRevoked(call) else { self.releaseAlbumMutation(); return }
             let box = AlbumIdentifierBox()
             self.photoLibrary.performChanges({
+                // The change block can be scheduled after our outer check.
+                // Do not reject the call here: completion owns the response.
+                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return }
                 let create = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
                 box.value = create.placeholderForCreatedAssetCollection.localIdentifier
             }, completionHandler: { success, error in
@@ -660,10 +663,14 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
             }
             // Do not start a PhotoKit write after the user's authorization changes.
             guard !self.permissionRevoked(call) else { self.releaseAlbumMutation(); return }
+            let submitted = AlbumMutationSubmissionBox()
             self.photoLibrary.performChanges({
+                // Check again when PhotoKit executes the queued change block.
+                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return }
                 guard let request = PHAssetCollectionChangeRequest(for: album) else { return }
                 // PhotoKit adds references to pre-existing PHAssets; no copy or deletion.
                 request.addAssets(toAdd as NSArray)
+                submitted.didSubmit = true
             }, completionHandler: { success, error in
                 // Retain the mutation reservation until Photos has committed
                 // and we have independently verified the destination.
@@ -672,6 +679,12 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
                 guard !self.permissionRevoked(call) else { return }
                 guard success else {
                     call.reject("A Apple não concluiu a alteração: \(error?.localizedDescription ?? "erro desconhecido")", "ALBUM_ADD_FAILED")
+                    return
+                }
+                // A successful empty transaction is not evidence that we added
+                // anything, even if an external client added the same assets.
+                guard submitted.didSubmit else {
+                    call.reject("Nenhuma associação foi submetida. Atualiza as permissões e o álbum antes de repetir.", "ALBUM_ADD_NOT_SUBMITTED")
                     return
                 }
                 let presentAfter = self.membership(in: album, ids: ids)
@@ -704,6 +717,21 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
     }
 }
 
-private final class AlbumIdentifierBox {
-    var value: String?
+// Both callbacks may execute on different queues. Protect the values explicitly.
+private final class AlbumMutationSubmissionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var submitted = false
+    var didSubmit: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return submitted }
+        set { lock.lock(); defer { lock.unlock() }; submitted = newValue }
+    }
+}
+
+private final class AlbumIdentifierBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identifier: String?
+    var value: String? {
+        get { lock.lock(); defer { lock.unlock() }; return identifier }
+        set { lock.lock(); defer { lock.unlock() }; identifier = newValue }
+    }
 }

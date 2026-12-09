@@ -717,11 +717,21 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryCh
     }
 }
 
-// Written in PhotoKit's change block and read in its completion callback.
-private final class AlbumMutationSubmissionBox {
-    var didSubmit = false
+// Both callbacks may execute on different queues. Protect the values explicitly.
+private final class AlbumMutationSubmissionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var submitted = false
+    var didSubmit: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return submitted }
+        set { lock.lock(); defer { lock.unlock() }; submitted = newValue }
+    }
 }
 
-private final class AlbumIdentifierBox {
-    var value: String?
+private final class AlbumIdentifierBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identifier: String?
+    var value: String? {
+        get { lock.lock(); defer { lock.unlock() }; return identifier }
+        set { lock.lock(); defer { lock.unlock() }; identifier = newValue }
+    }
 }

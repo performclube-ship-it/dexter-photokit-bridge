@@ -1,0 +1,51 @@
+name: Verify exact Floot Swift bridge with Capacitor 9.2
+on:
+  push:
+    branches:
+      - 'dexter/verify-floot-cap9-20261218-a729cc49'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unsigned-iphone-bridge:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: validation/floot-cap9-20261218
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify immutable source and prepare official runtime
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf '%s  %s\n' 'a729cc4960ecbd71540edbb00d9078b6848217d5cc15ae1524e316281c523e2a' 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' | shasum -a 256 -c - | tee evidence/source.txt
+          grep -F 'private let albumWritesEnabled = false' Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+          node -e 'const p=require("./node_modules/@capacitor/ios/package.json");if(p.version!=="9.2.0")process.exit(1);console.log(p.name,p.version)' | tee evidence/runtime.txt
+          test -f node_modules/@capacitor/ios/Package.swift
+      - name: Compile the real bridge source for iPhone arm64, without signing
+        run: |
+          set -euo pipefail
+          for app in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app; do
+            if [[ -d "$app/Contents/Developer" ]]; then export DEVELOPER_DIR="$app/Contents/Developer"; break; fi
+          done
+          xcodebuild -version | tee evidence/toolchain.txt
+          xcodebuild -showsdks | tee -a evidence/toolchain.txt
+          swift package dump-package > evidence/manifest.json
+          xcodebuild -list -json > evidence/schemes.json
+          xcodebuild -scheme DexterFlootBridgeValidation -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release -derivedDataPath "$RUNNER_TEMP/dexter-cap9-build" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build 2>&1 | tee evidence/build.log
+          grep -F 'DexterPhotoKitPlugin.swift' evidence/build.log
+          grep -F '** BUILD SUCCEEDED **' evidence/build.log
+      - name: Preserve build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dexter-floot-cap9-source-${{ github.sha }}
+          path: validation/floot-cap9-20261218/evidence/
+          if-no-files-found: warn
+          retention-days: 14

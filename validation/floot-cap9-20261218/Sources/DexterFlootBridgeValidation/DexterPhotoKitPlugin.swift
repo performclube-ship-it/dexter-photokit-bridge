@@ -8,7 +8,7 @@ import Capacitor
 /// Only the bounded explicit pilot preview endpoint renders local thumbnails.
 /// No API uploads, copies, removes or deletes original Photos assets.
 @objc(DexterPhotoKitPlugin)
-public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
+public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin, PHPhotoLibraryChangeObserver {
     public let identifier = "DexterPhotoKitPlugin"
     public let jsName = "DexterPhotoKit"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -54,50 +54,13 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
     private let scanStateQueue = DispatchQueue(label: "app.dexter.photokit.scan-state")
     private var activeScan: AssetScanSession?
     private var libraryRevision: UInt64 = 0
-    private var latestScanOpening: String?
-
-    // Reserve in invocation order, before dispatching the expensive Photos fetch.
-    // A timed-out older opening must never replace a newer review's snapshot.
-    private func reserveScanOpening() -> (token: String, revision: UInt64) {
-        scanStateQueue.sync {
-            let token = UUID().uuidString
-            latestScanOpening = token
-            activeScan = nil
-            return (token, libraryRevision)
-        }
-    }
-
-    private func acceptScanOpening(
-        _ opening: (token: String, revision: UInt64), assets: PHFetchResult<PHAsset>
-    ) -> Bool {
-        scanStateQueue.sync {
-            guard latestScanOpening == opening.token,
-                  libraryRevision == opening.revision else { return false }
-            latestScanOpening = nil
-            activeScan = AssetScanSession(token: opening.token, assets: assets, invalidated: false)
-            return true
-        }
-    }
 
     public override func load() {
         super.load()
         photoLibrary.register(self)
-        // A Settings round-trip can change permissions without JS observing
-        // the intermediate state. Retire volatile reviews at both boundaries.
-        // Durable progress remains available for a fresh reviewed scan.
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(retireReadSessionsForLifecycle(_:)),
-                           name: UIApplication.didEnterBackgroundNotification, object: nil)
-        center.addObserver(self, selector: #selector(retireReadSessionsForLifecycle(_:)),
-                           name: UIApplication.willEnterForegroundNotification, object: nil)
-    }
-
-    @objc private func retireReadSessionsForLifecycle(_ notification: Notification) {
-        invalidateScansAfterPermissionLoss()
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(self)
         photoLibrary.unregisterChangeObserver(self)
     }
 
@@ -111,18 +74,8 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func scanFetchOptions(expandedRead: Bool = false) -> PHFetchOptions {
+    private func scanFetchOptions() -> PHFetchOptions {
         let options = PHFetchOptions()
-        // The confirmed snapshot import may read external sources; legacy
-        // callers and album write validation retain their original scope.
-        // Hidden assets remain excluded pending a separate explicit privacy flow.
-        options.includeAllBurstAssets = true
-        options.includeHiddenAssets = false
-        if expandedRead {
-            options.includeAssetSourceTypes = [.typeUserLibrary, .typeCloudShared, .typeiTunesSynced]
-        } else {
-            options.includeAssetSourceTypes = .typeUserLibrary
-        }
         // PhotoKit supports ordering by creationDate. Ties remain stable
         // within the retained PHFetchResult rather than across fresh fetches.
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -140,20 +93,8 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    // An observed loss of full access invalidates both a retained fetch and
-    // any asynchronous opening, even if access is granted again immediately.
-    // Never let an old snapshot token become usable after reauthorization.
-    private func invalidateScansAfterPermissionLoss() {
-        scanStateQueue.sync {
-            libraryRevision &+= 1
-            activeScan = nil
-            latestScanOpening = nil
-        }
-    }
-
     private func hasFullAccess(_ call: CAPPluginCall) -> Bool {
         guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
-            invalidateScansAfterPermissionLoss()
             call.reject("O DEXTER precisa de acesso completo às Fotografias. O acesso limitado não permite organizar toda a biblioteca.", "PHOTOS_FULL_ACCESS_REQUIRED")
             return false
         }
@@ -166,23 +107,13 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
     /// authorization lease: native PhotoKit still controls actual access.
     private func permissionRevoked(_ call: CAPPluginCall) -> Bool {
         guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
-            invalidateScansAfterPermissionLoss()
             call.reject("O acesso às Fotografias mudou durante a operação. Confirma as permissões e reinicia.", "PHOTOS_PERMISSION_CHANGED")
             return true
         }
         return false
     }
 
-    // Release gate: this candidate is read/import only until the native
-    // write-safety validation and real-device pilot have been approved.
-    // Deliberately not configurable by JavaScript, a profile or remote data.
-    private let albumWritesEnabled = false
-
     private func acquireAlbumMutation(_ call: CAPPluginCall) -> Bool {
-        guard albumWritesEnabled else {
-            call.reject("A organização dos álbuns Apple está temporariamente desativada nesta versão. A importação e a classificação interna continuam disponíveis.", "ALBUM_WRITES_DISABLED")
-            return false
-        }
         let acquired = albumMutationQueue.sync { () -> Bool in
             guard !albumMutationInFlight else { return false }
             albumMutationInFlight = true
@@ -227,8 +158,8 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
         return album
     }
 
-    private func fetchAssetsByID(_ ids: [String], expandedRead: Bool = false) -> [String: PHAsset] {
-        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: scanFetchOptions(expandedRead: expandedRead))
+    private func fetchAssetsByID(_ ids: [String]) -> [String: PHAsset] {
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         var byId: [String: PHAsset] = [:]
         byId.reserveCapacity(min(ids.count, fetched.count))
         for i in 0..<fetched.count {
@@ -243,7 +174,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
     private func membership(in album: PHAssetCollection, ids: [String]) -> Set<String> {
         let wanted = Set(ids)
         var found = Set<String>()
-        let fetched = PHAsset.fetchAssets(in: album, options: scanFetchOptions())
+        let fetched = PHAsset.fetchAssets(in: album, options: nil)
         for i in 0..<fetched.count {
             let id = fetched.object(at: i).localIdentifier
             if wanted.contains(id) { found.insert(id) }
@@ -253,14 +184,11 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func authorizationStatus(_ call: CAPPluginCall) {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if status != .authorized { invalidateScansAfterPermissionLoss() }
-        call.resolve(["status": statusName(status)])
+        call.resolve(["status": statusName(PHPhotoLibrary.authorizationStatus(for: .readWrite))])
     }
 
     @objc func requestAuthorization(_ call: CAPPluginCall) {
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if current != .authorized { invalidateScansAfterPermissionLoss() }
         if current != .notDetermined {
             call.resolve(["status": statusName(current)])
             return
@@ -270,7 +198,6 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("A sessão PhotoKit terminou.", "PLUGIN_RELEASED")
                 return
             }
-            if status != .authorized { self.invalidateScansAfterPermissionLoss() }
             call.resolve(["status": self.statusName(status)])
         }
     }
@@ -279,14 +206,19 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
     /// The token is volatile: a process relaunch requires a fresh session.
     @objc func beginAssetScan(_ call: CAPPluginCall) {
         guard hasFullAccess(call) else { return }
-        let opening = reserveScanOpening()
         DispatchQueue.global(qos: .userInitiated).async {
             guard !self.permissionRevoked(call) else { return }
-            let fetched = PHAsset.fetchAssets(with: self.scanFetchOptions(expandedRead: true))
+            let startingRevision = self.scanStateQueue.sync { self.libraryRevision }
+            let fetched = PHAsset.fetchAssets(with: self.scanFetchOptions())
             guard !self.permissionRevoked(call) else { return }
-            let token = opening.token
-            guard self.acceptScanOpening(opening, assets: fetched) else {
-                call.reject("A biblioteca mudou ou a sessão foi substituída ao iniciar a leitura. Repete o início da análise.", "SCAN_EXPIRED")
+            let token = UUID().uuidString
+            let accepted = self.scanStateQueue.sync { () -> Bool in
+                guard self.libraryRevision == startingRevision else { return false }
+                self.activeScan = AssetScanSession(token: token, assets: fetched, invalidated: false)
+                return true
+            }
+            guard accepted else {
+                call.reject("A biblioteca mudou ao iniciar a leitura. Repete o início da análise.", "LIBRARY_CHANGED")
                 return
             }
             if self.permissionRevoked(call) {
@@ -296,7 +228,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return
             }
-            call.resolve(["snapshotToken": token, "total": fetched.count, "scope": "all-nonhidden-sources-v2"])
+            call.resolve(["snapshotToken": token, "total": fetched.count])
         }
     }
 
@@ -471,6 +403,9 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
             guard !self.permissionRevoked(call) else { self.releaseAlbumMutation(); return }
             let box = AlbumIdentifierBox()
             self.photoLibrary.performChanges({
+                // The change block can be scheduled after our outer check.
+                // Do not reject the call here: completion owns the response.
+                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return }
                 let create = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
                 box.value = create.placeholderForCreatedAssetCollection.localIdentifier
             }, completionHandler: { success, error in
@@ -494,10 +429,6 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func isAlbumWritable(_ call: CAPPluginCall) {
         guard hasFullAccess(call) else { return }
-        guard albumWritesEnabled else {
-            call.resolve(["writable": false])
-            return
-        }
         guard let album = regularAlbum(call) else { return }
         call.resolve(["writable": album.canPerform(.addContent)])
     }
@@ -555,7 +486,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
             defer { self.releasePilotPreview() }
             let revision = self.scanStateQueue.sync { self.libraryRevision }
             guard !self.pilotReadInvalidated(call, revision: revision) else { return }
-            let fetched = self.fetchAssetsByID(ids, expandedRead: true)
+            let fetched = self.fetchAssetsByID(ids)
             guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             guard fetched.count == ids.count else {
                 call.reject("Uma ou mais fotografias já não existem.", "PREVIEW_ASSET_NOT_FOUND")
@@ -624,7 +555,7 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
             defer { self.releasePilotPreview() }
             let revision = self.scanStateQueue.sync { self.libraryRevision }
             guard !self.pilotReadInvalidated(call, revision: revision) else { return }
-            let fetched = self.fetchAssetsByID(ids, expandedRead: true)
+            let fetched = self.fetchAssetsByID(ids)
             guard !self.pilotReadInvalidated(call, revision: revision) else { return }
             guard fetched.count == ids.count else {
                 call.reject("Uma ou mais fotografias já não existem.", "CLASSIFY_ASSET_NOT_FOUND")
@@ -732,10 +663,14 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             // Do not start a PhotoKit write after the user's authorization changes.
             guard !self.permissionRevoked(call) else { self.releaseAlbumMutation(); return }
+            let submitted = AlbumMutationSubmissionBox()
             self.photoLibrary.performChanges({
+                // Check again when PhotoKit executes the queued change block.
+                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return }
                 guard let request = PHAssetCollectionChangeRequest(for: album) else { return }
                 // PhotoKit adds references to pre-existing PHAssets; no copy or deletion.
                 request.addAssets(toAdd as NSArray)
+                submitted.didSubmit = true
             }, completionHandler: { success, error in
                 // Retain the mutation reservation until Photos has committed
                 // and we have independently verified the destination.
@@ -744,6 +679,12 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 guard !self.permissionRevoked(call) else { return }
                 guard success else {
                     call.reject("A Apple não concluiu a alteração: \(error?.localizedDescription ?? "erro desconhecido")", "ALBUM_ADD_FAILED")
+                    return
+                }
+                // A successful empty transaction is not evidence that we added
+                // anything, even if an external client added the same assets.
+                guard submitted.didSubmit else {
+                    call.reject("Nenhuma associação foi submetida. Atualiza as permissões e o álbum antes de repetir.", "ALBUM_ADD_NOT_SUBMITTED")
                     return
                 }
                 let presentAfter = self.membership(in: album, ids: ids)
@@ -776,9 +717,21 @@ public class DexterPhotoKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-private final class AlbumIdentifierBox {
-    var value: String?
+// Both callbacks may execute on different queues. Protect the values explicitly.
+private final class AlbumMutationSubmissionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var submitted = false
+    var didSubmit: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return submitted }
+        set { lock.lock(); defer { lock.unlock() }; submitted = newValue }
+    }
 }
 
-// Keep the declaration compatible with Floot's native plugin discovery.
-extension DexterPhotoKitPlugin: PHPhotoLibraryChangeObserver {}
+private final class AlbumIdentifierBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identifier: String?
+    var value: String? {
+        get { lock.lock(); defer { lock.unlock() }; return identifier }
+        set { lock.lock(); defer { lock.unlock() }; identifier = newValue }
+    }
+}

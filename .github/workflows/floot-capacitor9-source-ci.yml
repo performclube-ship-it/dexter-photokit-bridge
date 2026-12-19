@@ -1,8 +1,8 @@
-name: Verify exact Floot Swift bridge with Capacitor 9.2
+name: Verify exact PR 29 PhotoKit bridge with Capacitor 9.2
 on:
   push:
     branches:
-      - 'dexter/verify-floot-cap9-20261218-a729cc49'
+      - 'dexter/verify-pr29-cap9-20261219-2b14f95'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,8 +23,44 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          printf '%s  %s\n' 'a729cc4960ecbd71540edbb00d9078b6848217d5cc15ae1524e316281c523e2a' 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' | shasum -a 256 -c - | tee evidence/source.txt
-          grep -F 'private let albumWritesEnabled = false' Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift
+          test "$(git hash-object 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift')" = 'bca33699aa2a7e3d823db5764f5e0bcfa39f4ba0'
+          test "$(git hash-object 'test/permission-revocation.test.mjs')" = '584b82db3f17cd84206fa4d43f2bea1cd0faaaa1'
+          test "$(git hash-object 'test/album-callback-boxes.test.mjs')" = '23e3e159784f030384409cc2338fb5e209f63d41'
+          shasum -a 256 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' test/*.mjs | tee evidence/source.txt
+          mkdir -p ios/Plugin
+          cp 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' ios/Plugin/DexterPhotoKitPlugin.swift
+          for app in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app; do
+            if [[ -d "$app/Contents/Developer" ]]; then export DEVELOPER_DIR="$app/Contents/Developer"; break; fi
+          done
+          command -v swiftc
+          swiftc --version | tee evidence/swift-tests-toolchain.txt
+          node --test test/permission-revocation.test.mjs test/album-callback-boxes.test.mjs | tee evidence/contract-tests.txt
+          grep -E '^# skipped 0
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+          node -e 'const p=require("./node_modules/@capacitor/ios/package.json");if(p.version!=="9.2.0")process.exit(1);console.log(p.name,p.version)' | tee evidence/runtime.txt
+          test -f node_modules/@capacitor/ios/Package.swift
+      - name: Compile the real bridge source for iPhone arm64, without signing
+        run: |
+          set -euo pipefail
+          for app in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app; do
+            if [[ -d "$app/Contents/Developer" ]]; then export DEVELOPER_DIR="$app/Contents/Developer"; break; fi
+          done
+          xcodebuild -version | tee evidence/toolchain.txt
+          xcodebuild -showsdks | tee -a evidence/toolchain.txt
+          swift package dump-package > evidence/manifest.json
+          xcodebuild -list -json > evidence/schemes.json
+          xcodebuild -scheme DexterFlootBridgeValidation -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release -derivedDataPath "$RUNNER_TEMP/dexter-cap9-build" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build 2>&1 | tee evidence/build.log
+          grep -F 'DexterPhotoKitPlugin.swift' evidence/build.log
+          grep -F '** BUILD SUCCEEDED **' evidence/build.log
+      - name: Preserve build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dexter-pr29-cap9-${{ github.sha }}
+          path: validation/floot-cap9-20261218/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+ evidence/contract-tests.txt
           npm install --ignore-scripts --no-audit --no-fund --package-lock=false
           node -e 'const p=require("./node_modules/@capacitor/ios/package.json");if(p.version!=="9.2.0")process.exit(1);console.log(p.name,p.version)' | tee evidence/runtime.txt
           test -f node_modules/@capacitor/ios/Package.swift

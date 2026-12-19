@@ -11,7 +11,7 @@ test('PhotoKit callback result boxes serialize concurrent access', (t) => {
   const marker = '// Both callbacks may execute on different queues. Protect the values explicitly.';
   const i = swift.indexOf(marker);
   assert.ok(i >= 0);
-  const boxes = swift.slice(i);
+  const boxes = swift.slice(i).split("// Keep the declaration compatible with Floot's native plugin discovery.")[0];
   assert.equal((boxes.match(/private let lock = NSLock\(\)/g) ?? []).length, 2);
   assert.equal((boxes.match(/defer \{ lock.unlock\(\) \}/g) ?? []).length, 4);
   const version = spawnSync('swiftc', ['--version'], { encoding: 'utf8' });

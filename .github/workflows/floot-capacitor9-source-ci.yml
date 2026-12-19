@@ -1,8 +1,8 @@
-name: Verify exact PR 29 PhotoKit bridge with Capacitor 9.2
+name: Verify exact combined read-only Floot PhotoKit candidate
 on:
   push:
     branches:
-      - 'dexter/verify-pr29-cap9-20261219-2b14f95'
+      - 'dexter/verify-combined-cap9-20261219'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,9 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          test "$(git hash-object 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift')" = 'bca33699aa2a7e3d823db5764f5e0bcfa39f4ba0'
-          test "$(git hash-object 'test/permission-revocation.test.mjs')" = '584b82db3f17cd84206fa4d43f2bea1cd0faaaa1'
-          test "$(git hash-object 'test/album-callback-boxes.test.mjs')" = '23e3e159784f030384409cc2338fb5e209f63d41'
+          echo '9cd69dcce42646037252abf87a0518837f78115202ae4cae20789541dd92e88f  Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' | shasum -a 256 -c -
           shasum -a 256 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' test/*.mjs | tee evidence/source.txt
           mkdir -p ios/Plugin
           cp 'Sources/DexterFlootBridgeValidation/DexterPhotoKitPlugin.swift' ios/Plugin/DexterPhotoKitPlugin.swift
@@ -34,7 +32,7 @@ jobs:
           done
           command -v swiftc
           swiftc --version | tee evidence/swift-tests-toolchain.txt
-          node --test test/permission-revocation.test.mjs test/album-callback-boxes.test.mjs | tee evidence/contract-tests.txt
+          node --test test/combined-readonly.test.mjs test/album-callback-boxes.test.mjs | tee evidence/contract-tests.txt
           grep -Fx '# skipped 0' evidence/contract-tests.txt
           npm install --ignore-scripts --no-audit --no-fund --package-lock=false
           node -e 'const p=require("./node_modules/@capacitor/ios/package.json");if(p.version!=="9.2.0")process.exit(1);console.log(p.name,p.version)' | tee evidence/runtime.txt
@@ -56,7 +54,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dexter-pr29-cap9-${{ github.sha }}
+          name: dexter-combined-cap9-${{ github.sha }}
           path: validation/floot-cap9-20261218/evidence/
           if-no-files-found: warn
           retention-days: 14

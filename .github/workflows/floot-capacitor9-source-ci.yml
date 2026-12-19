@@ -35,7 +35,7 @@ jobs:
           command -v swiftc
           swiftc --version | tee evidence/swift-tests-toolchain.txt
           node --test test/permission-revocation.test.mjs test/album-callback-boxes.test.mjs | tee evidence/contract-tests.txt
-          grep -E '^# skipped 0
+          grep -Fx '# skipped 0' evidence/contract-tests.txt
           npm install --ignore-scripts --no-audit --no-fund --package-lock=false
           node -e 'const p=require("./node_modules/@capacitor/ios/package.json");if(p.version!=="9.2.0")process.exit(1);console.log(p.name,p.version)' | tee evidence/runtime.txt
           test -f node_modules/@capacitor/ios/Package.swift
@@ -57,31 +57,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dexter-pr29-cap9-${{ github.sha }}
-          path: validation/floot-cap9-20261218/evidence/
-          if-no-files-found: warn
-          retention-days: 14
- evidence/contract-tests.txt
-          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
-          node -e 'const p=require("./node_modules/@capacitor/ios/package.json");if(p.version!=="9.2.0")process.exit(1);console.log(p.name,p.version)' | tee evidence/runtime.txt
-          test -f node_modules/@capacitor/ios/Package.swift
-      - name: Compile the real bridge source for iPhone arm64, without signing
-        run: |
-          set -euo pipefail
-          for app in /Applications/Xcode_27.1.app /Applications/Xcode_27.1.0.app; do
-            if [[ -d "$app/Contents/Developer" ]]; then export DEVELOPER_DIR="$app/Contents/Developer"; break; fi
-          done
-          xcodebuild -version | tee evidence/toolchain.txt
-          xcodebuild -showsdks | tee -a evidence/toolchain.txt
-          swift package dump-package > evidence/manifest.json
-          xcodebuild -list -json > evidence/schemes.json
-          xcodebuild -scheme DexterFlootBridgeValidation -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release -derivedDataPath "$RUNNER_TEMP/dexter-cap9-build" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build 2>&1 | tee evidence/build.log
-          grep -F 'DexterPhotoKitPlugin.swift' evidence/build.log
-          grep -F '** BUILD SUCCEEDED **' evidence/build.log
-      - name: Preserve build evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dexter-floot-cap9-source-${{ github.sha }}
           path: validation/floot-cap9-20261218/evidence/
           if-no-files-found: warn
           retention-days: 14
